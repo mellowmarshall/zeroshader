@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "zeroshader-mcp"
+version = "0.1.0"
+description = "MCP server and OBS WebSocket v5 bridge for ZeroShader (0% GPU shader H.264 ASIC computer vision)"
+requires-python = ">=3.10"
+license = "MIT"
+dependencies = []
+
+[project.optional-dependencies]
+obs = ["websockets>=12.0"]
+
+[project.scripts]
+zeroshader-mcp = "zeroshader_mcp.server:main"
+zeroshader-obs-bridge = "zeroshader_mcp.obs_bridge:cli_main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["zeroshader_mcp*"]

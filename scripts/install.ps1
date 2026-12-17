@@ -1,0 +1,50 @@
+# ZeroShader 1-line installer for Windows (PowerShell)
+# Usage: irm https://raw.githubusercontent.com/mellowmarshall/zeroshader/main/scripts/install.ps1 | iex
+$ErrorActionPreference = "Stop"
+
+$Repo = if ($env:ZEROSHADER_REPO) { $env:ZEROSHADER_REPO } else { "mellowmarshall/zeroshader" }
+$InstallRoot = Join-Path $env:LOCALAPPDATA "ZeroShader"
+$BinDir = Join-Path $InstallRoot "bin"
+$ModelsDir = Join-Path $InstallRoot "models"
+$ObsPluginRoot = Join-Path $env:APPDATA "obs-studio\plugins\obs-zeroshader"
+$Asset = "zeroshader-windows-x86_64.zip"
+$Url = "https://github.com/$Repo/releases/latest/download/$Asset"
+
+$TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("zeroshader_" + [System.Guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $TmpDir, $BinDir, $ModelsDir | Out-Null
+
+try {
+    Write-Host "[zeroshader] Downloading $Url ..."
+    $ZipPath = Join-Path $TmpDir $Asset
+    Invoke-WebRequest -Uri $Url -OutFile $ZipPath
+    Expand-Archive -Path $ZipPath -DestinationPath $TmpDir -Force
+
+    Copy-Item -Path (Join-Path $TmpDir "bin\*") -Destination $BinDir -Force
+    Copy-Item -Path (Join-Path $TmpDir "models\*.h264") -Destination $ModelsDir -Force
+
+    $ObsDll = Join-Path $TmpDir "obs-plugin\obs-zeroshader.dll"
+    if (Test-Path $ObsDll) {
+        $ObsBin = Join-Path $ObsPluginRoot "bin\64bit"
+        $ObsData = Join-Path $ObsPluginRoot "data\models"
+        New-Item -ItemType Directory -Force -Path $ObsBin, $ObsData | Out-Null
+        Copy-Item -Path $ObsDll -Destination $ObsBin -Force
+        Copy-Item -Path (Join-Path $TmpDir "models\*.h264") -Destination $ObsData -Force
+        Write-Host "[zeroshader] Installed OBS Studio plugin -> $ObsPluginRoot"
+    }
+
+    $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+    if ($UserPath -notlike "*$BinDir*") {
+        [Environment]::SetEnvironmentVariable("Path", "$UserPath;$BinDir", "User")
+        Write-Host "[zeroshader] Added $BinDir to user PATH (open a new terminal to use 'zeroshader')."
+    }
+
+    if (Get-Command uv -ErrorAction SilentlyContinue) {
+        uv tool install --force "git+https://github.com/$Repo.git#subdirectory=mcp"
+    } elseif (Get-Command python -ErrorAction SilentlyContinue) {
+        python -m pip install --user --upgrade "git+https://github.com/$Repo.git#subdirectory=mcp"
+    }
+
+    Write-Host "`n[zeroshader] Installed! Restart OBS Studio -> Source Filters -> + -> ZeroShader H.264 CV."
+} finally {
+    Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
+}
