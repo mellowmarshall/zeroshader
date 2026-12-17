@@ -10,6 +10,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <queue>
 #include <sstream>
@@ -310,7 +311,8 @@ inline void write_state_file_atomic(const std::string& path, const std::string& 
         if (!ofs) return;
         ofs.write(json_line.data(), static_cast<std::streamsize>(json_line.size()));
     }
-    std::rename(tmp.c_str(), path.c_str());
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
 }
 
 }  // namespace zeroshader
