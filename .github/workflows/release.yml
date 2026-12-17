@@ -71,6 +71,7 @@ jobs:
           cmake -S "${OBS_SRC}/obs-studio-31.1.1" -B "${OBS_SRC}/obs-studio-31.1.1/build" \
             -G Xcode \
             -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_COMPILE_WARNING_AS_ERROR=OFF \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
             -DOBS_CMAKE_VERSION=3.0.0 \
@@ -147,6 +148,7 @@ jobs:
           $srcDir = "$obsSrc\obs-studio-31.1.1"
           cmake -S $srcDir -B "$srcDir\build_x64" -A x64 `
             "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" `
+            "-DCMAKE_COMPILE_WARNING_AS_ERROR=OFF" `
             "-DOBS_CMAKE_VERSION=3.0.0" `
             "-DOBS_VERSION_OVERRIDE=31.1.1" `
             "-DENABLE_PLUGINS=OFF" `
