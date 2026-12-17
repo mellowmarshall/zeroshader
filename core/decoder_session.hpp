@@ -5,6 +5,7 @@
 
 #include "h264_ipcm.hpp"
 
+#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 #include <string>
@@ -33,8 +34,11 @@ public:
         const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
         if (!codec) throw std::runtime_error("H.264 decoder not found in libavcodec");
 
+        const bool auto_mode = (requested_backend == "auto" || requested_backend.empty());
+        auto_verify_exact_ = auto_mode;
+
         std::vector<std::string> order;
-        if (requested_backend == "auto" || requested_backend.empty()) {
+        if (auto_mode) {
 #if defined(__APPLE__)
             order = {"videotoolbox", "cpu"};
 #elif defined(_WIN32)
@@ -104,6 +108,33 @@ public:
         }
         if (received != total_frames) {
             throw std::runtime_error("Expected " + std::to_string(total_frames) + " decoded frames, got " + std::to_string(received));
+        }
+
+        // One-time startup bit-exactness self-check in "auto" mode:
+        // guarantees non-compliant VM/driver decoders never silently corrupt neural outputs.
+        if (auto_verify_exact_ && is_hardware()) {
+            auto_verify_exact_ = false;
+            PersistentDecoder ref_cpu("cpu");
+            TriPlaneOutput ref_out{};
+            ref_cpu.infer(y_canvas, u_canvas, v_canvas, model, ref_out);
+            int diffs = 0;
+            const auto* a = reinterpret_cast<const uint8_t*>(&out);
+            const auto* b = reinterpret_cast<const uint8_t*>(&ref_out);
+            for (size_t i = 0; i < sizeof(out); ++i) diffs += (a[i] != b[i]);
+            if (diffs != 0) {
+                std::fprintf(stderr,
+                    "[zeroshader] hw backend '%s' had %d/%zu bit-exact diffs vs H.264 spec; falling back to bit-exact cpu\n",
+                    active_backend_.c_str(), diffs, sizeof(out));
+                std::string err;
+                const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_H264);
+                if (!codec || !try_init(codec, "cpu", err)) {
+                    throw std::runtime_error("CPU fallback init failed: " + err);
+                }
+                active_backend_ = "cpu";
+                flush_count_ = 0;
+                idr_pic_id_ = 0;
+                out = ref_out;
+            }
         }
     }
 
@@ -254,6 +285,7 @@ private:
 
     std::string active_backend_ = "cpu";
     AVPixelFormat hw_pix_fmt_ = AV_PIX_FMT_NONE;
+    bool auto_verify_exact_ = false;
     bool sent_sps_pps_ = false;
     int flush_count_ = 0;
     uint32_t idr_pic_id_ = 0;
