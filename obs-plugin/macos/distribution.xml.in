@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<installer-gui-script minSpecVersion="1.0">
+    <options
+        rootVolumeOnly="true"
+        hostArchitectures="arm64,x86_64"
+        customize="never"
+        allow-external-scripts="no" />
+    <domains enable_currentUserHome="true" enable_anywhere="false" enable_localSystem="false" />
+    <title>ZeroShader OBS Studio Plugin</title>
+    <choices-outline>
+        <line choice="obs-zeroshader" />
+    </choices-outline>
+    <choice id="obs-zeroshader" title="ZeroShader H.264 CV Plugin for OBS Studio" description="Installs obs-zeroshader.plugin into ~/Library/Application Support/obs-studio/plugins.">
+        <pkg-ref id="com.mellowmarshall.obs-zeroshader" />
+    </choice>
+    <pkg-ref id="com.mellowmarshall.obs-zeroshader" version="@VERSION@">#obs-zeroshader-component.pkg</pkg-ref>
+</installer-gui-script>

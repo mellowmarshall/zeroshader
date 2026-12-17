@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 SERVER_NAME = "zeroshader"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.2.0"
 PROTOCOL_VERSION = "2024-11-05"
 
 
@@ -165,19 +165,30 @@ def tool_get_environment_status(_args: dict[str, Any]) -> dict[str, Any]:
             label = name_file.read_text(encoding="utf-8").strip() if name_file.is_file() else ""
             v4l2_devices.append({"device": dev, "label": label})
 
-    obs_dirs = {
-        "Linux": Path.home() / ".config" / "obs-studio" / "plugins" / "obs-zeroshader",
-        "Darwin": Path.home() / "Library" / "Application Support" / "obs-studio" / "plugins" / "obs-zeroshader.plugin",
-        "Windows": Path(os.environ.get("APPDATA", "")) / "obs-studio" / "plugins" / "obs-zeroshader",
+    obs_candidates = {
+        "Linux": [
+            Path.home() / ".config" / "obs-studio" / "plugins" / "obs-zeroshader",
+            Path.home() / ".var" / "app" / "com.obsproject.Studio" / "config" / "obs-studio" / "plugins" / "obs-zeroshader",
+            Path("/usr/lib/x86_64-linux-gnu/obs-plugins/obs-zeroshader.so"),
+            Path("/usr/lib/obs-plugins/obs-zeroshader.so"),
+        ],
+        "Darwin": [
+            Path.home() / "Library" / "Application Support" / "obs-studio" / "plugins" / "obs-zeroshader.plugin",
+        ],
+        "Windows": [
+            Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "obs-studio" / "plugins" / "obs-zeroshader",
+        ],
     }
-    obs_plugin_dir = obs_dirs.get(sys_name)
+    candidates = obs_candidates.get(sys_name, [])
+    found_obs = next((p for p in candidates if p.exists()), None)
+    obs_plugin_dir = found_obs or (candidates[0] if candidates else None)
     return {
         "os": sys_name,
         "arch": platform.machine(),
         "zeroshader_bin": find_zeroshader_bin(),
         "default_state_file": default_state_file(),
         "obs_plugin_dir": str(obs_plugin_dir) if obs_plugin_dir else None,
-        "obs_plugin_installed": bool(obs_plugin_dir and obs_plugin_dir.exists()),
+        "obs_plugin_installed": found_obs is not None,
         "v4l2_devices": v4l2_devices,
     }
 

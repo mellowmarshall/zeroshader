@@ -22,25 +22,35 @@ Because every frame is computed strictly via H.264 motion-compensated bi-predict
 
 ## Quick Install
 
-### Linux & macOS (1-line installer)
+### Native OBS Studio GUI Plugin Installers (Recommended)
+
+Download the installer for your OS from **[GitHub Releases](https://github.com/mellowmarshall/zeroshader/releases/latest)** and restart OBS Studio:
+
+| Platform | GUI Installer | Installs To |
+| :--- | :--- | :--- |
+| **Windows (x64)** | `obs-zeroshader-windows-x64-installer.exe` | `%ProgramData%\obs-studio\plugins\obs-zeroshader\` |
+| **macOS (Apple Silicon & Intel)** | `obs-zeroshader-macos-universal.pkg` | `~/Library/Application Support/obs-studio/plugins/obs-zeroshader.plugin` |
+| **Linux (Ubuntu / Debian)** | `obs-zeroshader-linux-x86_64.deb` | `/usr/lib/x86_64-linux-gnu/obs-plugins/obs-zeroshader.so` |
+
+### 1-Line Full Install (CLI + OBS Plugin + MCP Server)
+
+**Linux & macOS:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/mellowmarshall/zeroshader/main/scripts/install.sh | bash
 ```
 
-### Windows (PowerShell)
+**Windows (PowerShell):**
 
 ```powershell
 irm https://raw.githubusercontent.com/mellowmarshall/zeroshader/main/scripts/install.ps1 | iex
 ```
 
-Or download prebuilt archives directly from **[GitHub Releases](https://github.com/mellowmarshall/zeroshader/releases)**.
-
 ---
 
 ## Using the OBS Studio GUI Plugin
 
-1. Install via the 1-line installer (or copy `obs-zeroshader.so`/`.dll` + `models/*.h264` into your OBS user plugins folder).
+1. Run the native GUI installer above (or the 1-line installer).
 2. Restart OBS Studio.
 3. Right-click any **Video Capture Device** or **Media Source** -> **Filters** -> **`+`** -> **ZeroShader H.264 CV (0% GPU Shaders)**.
 4. Choose:

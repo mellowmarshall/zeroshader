@@ -22,7 +22,12 @@ extern "C" {
 #include <libswscale/swscale.h>
 }
 
+#ifndef ZEROSHADER_VERSION
+#define ZEROSHADER_VERSION "0.2.0"
+#endif
+
 OBS_DECLARE_MODULE()
+OBS_MODULE_AUTHOR("ZeroShader")
 
 namespace {
 
@@ -37,11 +42,15 @@ AVPixelFormat obs_to_av_pixfmt(enum video_format fmt) {
     switch (fmt) {
         case VIDEO_FORMAT_I420: return AV_PIX_FMT_YUV420P;
         case VIDEO_FORMAT_NV12: return AV_PIX_FMT_NV12;
+        case VIDEO_FORMAT_YVYU: return AV_PIX_FMT_YVYU422;
         case VIDEO_FORMAT_YUY2: return AV_PIX_FMT_YUYV422;
         case VIDEO_FORMAT_UYVY: return AV_PIX_FMT_UYVY422;
         case VIDEO_FORMAT_RGBA: return AV_PIX_FMT_RGBA;
         case VIDEO_FORMAT_BGRA: return AV_PIX_FMT_BGRA;
         case VIDEO_FORMAT_BGRX: return AV_PIX_FMT_BGR0;
+        case VIDEO_FORMAT_I422: return AV_PIX_FMT_YUV422P;
+        case VIDEO_FORMAT_I444: return AV_PIX_FMT_YUV444P;
+        case VIDEO_FORMAT_Y800: return AV_PIX_FMT_GRAY8;
         default: return AV_PIX_FMT_NONE;
     }
 }
@@ -51,6 +60,14 @@ std::string default_state_path() {
     auto tmp = std::filesystem::temp_directory_path(ec);
     if (ec || tmp.empty()) return "zeroshader_state.json";
     return (tmp / "zeroshader_state.json").string();
+}
+
+std::string find_plugin_model(const char* rel_path, const char* filename) {
+    char* mod_path = obs_module_file(rel_path);
+    std::string out = mod_path ? mod_path : "";
+    if (mod_path) bfree(mod_path);
+    if (!out.empty()) return out;
+    return zeroshader::resolve_model_path("", filename);
 }
 
 struct ZeroShaderFilter {
@@ -96,12 +113,8 @@ struct ZeroShaderFilter {
     bool ensure_models() {
         if (models_loaded) return true;
         try {
-            char* fpath = obs_module_file("models/partface_v4.h264");
-            char* mpath = obs_module_file("models/triplane_v3.h264");
-            std::string fstr = fpath ? fpath : zeroshader::resolve_model_path("", "partface_v4.h264");
-            std::string mstr = mpath ? mpath : zeroshader::resolve_model_path("", "triplane_v3.h264");
-            bfree(fpath);
-            bfree(mpath);
+            std::string fstr = find_plugin_model("models/partface_v4.h264", "partface_v4.h264");
+            std::string mstr = find_plugin_model("models/triplane_v3.h264", "triplane_v3.h264");
             face_model = zeroshader::load_h264_model(fstr, "partface_v4", 2);
             motion_model = zeroshader::load_h264_model(mstr, "triplane_v3", 2);
             cur96.resize(96 * 96 * 3);
@@ -131,13 +144,22 @@ struct ZeroShaderFilter {
         return dec != nullptr;
     }
 
-    void ensure_scalers(int w, int h, AVPixelFormat fmt) {
-        if (w == cached_w && h == cached_h && fmt == cached_fmt && sws_full) return;
+    bool ensure_scalers(int w, int h, AVPixelFormat fmt) {
+        if (w == cached_w && h == cached_h && fmt == cached_fmt && sws_full && sws_96 && sws_48 && sws_out) {
+            return true;
+        }
         free_sws();
         sws_full = sws_getContext(w, h, fmt, w, h, AV_PIX_FMT_RGB24, SWS_BILINEAR, nullptr, nullptr, nullptr);
         sws_96 = sws_getContext(w, h, fmt, 96, 96, AV_PIX_FMT_RGB24, SWS_AREA, nullptr, nullptr, nullptr);
         sws_48 = sws_getContext(w, h, fmt, 48, 48, AV_PIX_FMT_RGB24, SWS_AREA, nullptr, nullptr, nullptr);
         sws_out = sws_getContext(w, h, AV_PIX_FMT_RGB24, w, h, AV_PIX_FMT_RGBA, SWS_POINT, nullptr, nullptr, nullptr);
+        if (!sws_full || !sws_96 || !sws_48 || !sws_out) {
+            free_sws();
+            cached_w = 0;
+            cached_h = 0;
+            cached_fmt = AV_PIX_FMT_NONE;
+            return false;
+        }
         rgb_full.resize(static_cast<size_t>(w) * h * 3);
         rgb_fx.resize(static_cast<size_t>(w) * h * 3);
         rgba_out.resize(static_cast<size_t>(w) * h * 4);
@@ -145,6 +167,7 @@ struct ZeroShaderFilter {
         cached_h = h;
         cached_fmt = fmt;
         have_prev = false;
+        return true;
     }
 };
 
@@ -210,8 +233,11 @@ void* filter_create(obs_data_t* settings, obs_source_t* context) {
 
 void filter_destroy(void* data) {
     auto* f = static_cast<ZeroShaderFilter*>(data);
-    std::lock_guard<std::mutex> lock(f->mtx);
-    f->free_sws();
+    {
+        std::lock_guard<std::mutex> lock(f->mtx);
+        f->free_sws();
+        f->dec.reset();
+    }
     delete f;
 }
 
@@ -225,7 +251,7 @@ struct obs_source_frame* filter_video(void* data, struct obs_source_frame* frame
 
     const int vw = static_cast<int>(frame->width);
     const int vh = static_cast<int>(frame->height);
-    f->ensure_scalers(vw, vh, avfmt);
+    if (!f->ensure_scalers(vw, vh, avfmt)) return frame;
 
     const uint8_t* src_data[4] = {frame->data[0], frame->data[1], frame->data[2], frame->data[3]};
     int src_linesize[4] = {
@@ -313,10 +339,19 @@ struct obs_source_frame* filter_video(void* data, struct obs_source_frame* frame
     f->out_frame.timestamp = frame->timestamp;
     f->out_frame.format = VIDEO_FORMAT_RGBA;
     f->out_frame.full_range = true;
+    f->out_frame.flip = frame->flip;
     return &f->out_frame;
 }
 
 }  // namespace
+
+const char* obs_module_name(void) {
+    return "ZeroShader H.264 CV";
+}
+
+const char* obs_module_description(void) {
+    return "Real-time face and motion computer vision on idle H.264 video decoder silicon (0% GPU shaders).";
+}
 
 bool obs_module_load(void) {
     struct obs_source_info info{};
@@ -331,6 +366,10 @@ bool obs_module_load(void) {
     info.update = filter_update;
     info.filter_video = filter_video;
     obs_register_source(&info);
-    blog(LOG_INFO, "[zeroshader] plugin v0.1.0 loaded (0%% GPU shader H.264 ASIC CV)");
+    blog(LOG_INFO, "[zeroshader] plugin v%s loaded (0%% GPU shader H.264 ASIC CV)", ZEROSHADER_VERSION);
     return true;
+}
+
+void obs_module_unload(void) {
+    blog(LOG_INFO, "[zeroshader] plugin unloaded");
 }

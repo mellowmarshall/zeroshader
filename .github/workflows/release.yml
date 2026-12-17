@@ -18,77 +18,198 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y cmake ninja-build pkg-config g++ \
-            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavdevice-dev libobs-dev
-      - name: Build CLI and native OBS plugin
+            libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavdevice-dev \
+            libobs-dev dpkg-dev
+      - name: Build CLI, native OBS plugin, and run tests
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_OBS_PLUGIN=ON -DBUILD_TESTS=ON
           cmake --build build --parallel
           ctest --test-dir build --output-on-failure
-      - name: Package release archive
+      - name: Package tarball and .deb GUI package
         run: |
+          VER="${GITHUB_REF_NAME#v}"
+          [[ "$VER" =~ ^[0-9] ]] || VER="0.2.0"
           mkdir -p stage/bin stage/obs-plugin stage/models
           cp build/zeroshader stage/bin/
           cp build/obs-plugin/obs-zeroshader.so stage/obs-plugin/
           cp models/*.h264 stage/models/
           tar -czf zeroshader-linux-x86_64.tar.gz -C stage .
+          ./obs-plugin/linux/build_deb.sh build/obs-plugin/obs-zeroshader.so models "${VER}" obs-zeroshader-linux-x86_64.deb
       - uses: actions/upload-artifact@v4
         with:
           name: zeroshader-linux-x86_64
-          path: zeroshader-linux-x86_64.tar.gz
+          path: |
+            zeroshader-linux-x86_64.tar.gz
+            obs-zeroshader-linux-x86_64.deb
 
   build-macos:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install dependencies
+      - name: Install CLI dependencies via Homebrew
         run: brew install cmake ninja pkg-config ffmpeg
-      - name: Build CLI
+      - name: Build standalone CLI and verify bit-exact
         run: |
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_OBS_PLUGIN=OFF -DBUILD_TESTS=ON
-          cmake --build build --parallel
-          ctest --test-dir build --output-on-failure
-      - name: Package release archive
+          cmake -S . -B build-cli -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_OBS_PLUGIN=OFF -DBUILD_TESTS=ON
+          cmake --build build-cli --parallel
+          ctest --test-dir build-cli --output-on-failure
+      - name: Cache OBS Studio 31.1.1 libobs SDK (macOS Universal)
+        id: cache-obs-macos
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/obs-sdk
+            ${{ runner.temp }}/obs-deps
+          key: obs-sdk-macos-universal-31.1.1-2025-07-11-v1
+      - name: Build libobs SDK (macOS Universal) on cache miss
+        if: steps.cache-obs-macos.outputs.cache-hit != 'true'
         run: |
-          mkdir -p stage/bin stage/models
-          cp build/zeroshader stage/bin/
+          OBS_SRC="${RUNNER_TEMP}/obs-src"
+          mkdir -p "${OBS_SRC}"
+          curl -fsSL "https://github.com/obsproject/obs-studio/archive/refs/tags/31.1.1.tar.gz" -o "${OBS_SRC}/obs.tar.gz"
+          tar -xzf "${OBS_SRC}/obs.tar.gz" -C "${OBS_SRC}"
+          cmake -S "${OBS_SRC}/obs-studio-31.1.1" -B "${OBS_SRC}/obs-studio-31.1.1/build" \
+            -G Xcode \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DOBS_CMAKE_VERSION=3.0.0 \
+            -DOBS_VERSION_OVERRIDE=31.1.1 \
+            -DENABLE_PLUGINS=OFF \
+            -DENABLE_FRONTEND=OFF \
+            -DENABLE_UI=OFF \
+            -DENABLE_BROWSER=OFF \
+            -DENABLE_SCRIPTING=OFF
+          cmake --build "${OBS_SRC}/obs-studio-31.1.1/build" --target obs-frontend-api --config Release --parallel
+          cmake --install "${OBS_SRC}/obs-studio-31.1.1/build" --component Development --config Release --prefix "${RUNNER_TEMP}/obs-sdk"
+          rm -rf "${RUNNER_TEMP}/obs-deps"
+          cp -R "${OBS_SRC}/obs-studio-31.1.1/.deps/obs-deps-2025-07-11-universal" "${RUNNER_TEMP}/obs-deps"
+          rm -rf "${OBS_SRC}"
+      - name: Build universal obs-zeroshader.plugin and run tests
+        run: |
+          cmake -S . -B build-plugin -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=12.0 \
+            -DBUILD_CLI=OFF \
+            -DBUILD_OBS_PLUGIN=ON \
+            -DBUILD_TESTS=ON \
+            -DFFMPEG_ROOT="${RUNNER_TEMP}/obs-deps" \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/obs-sdk;${RUNNER_TEMP}/obs-deps" \
+            -DCMAKE_FRAMEWORK_PATH="${RUNNER_TEMP}/obs-sdk/Frameworks" \
+            -DOBS_SDK_RPATH="${RUNNER_TEMP}/obs-sdk/Frameworks;${RUNNER_TEMP}/obs-deps/lib"
+          cmake --build build-plugin --parallel
+          ctest --test-dir build-plugin --output-on-failure
+          BIN="build-plugin/obs-plugin/obs-zeroshader.plugin/Contents/MacOS/obs-zeroshader"
+          ARCHS="$(lipo -archs "$BIN")"
+          [[ "$ARCHS" == *"arm64"* && "$ARCHS" == *"x86_64"* ]]
+          if otool -L "$BIN" | grep -Eq '(/opt/homebrew|/usr/local)'; then
+            echo "ERROR: obs-zeroshader.plugin linked Homebrew or /usr/local" >&2
+            exit 1
+          fi
+      - name: Package tarball and universal .pkg GUI installer
+        run: |
+          VER="${GITHUB_REF_NAME#v}"
+          [[ "$VER" =~ ^[0-9] ]] || VER="0.2.0"
+          mkdir -p stage/bin stage/obs-plugin stage/models
+          cp build-cli/zeroshader stage/bin/
+          cp -R build-plugin/obs-plugin/obs-zeroshader.plugin stage/obs-plugin/
           cp models/*.h264 stage/models/
           tar -czf zeroshader-macos-arm64.tar.gz -C stage .
+          ./obs-plugin/macos/build_pkg.sh build-plugin/obs-plugin/obs-zeroshader.plugin "${VER}" obs-zeroshader-macos-universal.pkg
       - uses: actions/upload-artifact@v4
         with:
-          name: zeroshader-macos-arm64
-          path: zeroshader-macos-arm64.tar.gz
+          name: zeroshader-macos
+          path: |
+            zeroshader-macos-arm64.tar.gz
+            obs-zeroshader-macos-universal.pkg
 
   build-windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Download FFmpeg Windows shared SDK
+      - name: Cache OBS Studio 31.1.1 libobs SDK (Windows x64)
+        id: cache-obs-win
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}\obs-sdk
+            ${{ runner.temp }}\obs-deps
+          key: obs-sdk-windows-x64-31.1.1-2025-07-11-v1
+      - name: Build libobs SDK (Windows x64) on cache miss
+        if: steps.cache-obs-win.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
-          $url = "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip"
-          Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip
-          Expand-Archive -Path ffmpeg.zip -DestinationPath C:\ffmpeg_sdk -Force
-          $root = (Get-ChildItem C:\ffmpeg_sdk -Directory | Select-Object -First 1).FullName
-          echo "FFMPEG_ROOT=$root" >> $env:GITHUB_ENV
-      - name: Build CLI
+          $obsSrc = Join-Path $env:RUNNER_TEMP "obs-src"
+          New-Item -ItemType Directory -Force -Path $obsSrc | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/obsproject/obs-studio/archive/refs/tags/31.1.1.zip" -OutFile "$obsSrc\obs.zip"
+          Expand-Archive -Path "$obsSrc\obs.zip" -DestinationPath $obsSrc -Force
+          $srcDir = "$obsSrc\obs-studio-31.1.1"
+          cmake -S $srcDir -B "$srcDir\build_x64" -A x64 `
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
+            -DOBS_CMAKE_VERSION=3.0.0 `
+            -DOBS_VERSION_OVERRIDE=31.1.1 `
+            -DENABLE_PLUGINS=OFF `
+            -DENABLE_FRONTEND=OFF `
+            -DENABLE_UI=OFF `
+            -DENABLE_BROWSER=OFF `
+            -DENABLE_SCRIPTING=OFF
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build "$srcDir\build_x64" --target obs-frontend-api --config Release --parallel
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --install "$srcDir\build_x64" --component Development --config Release --prefix "$env:RUNNER_TEMP\obs-sdk"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Test-Path "$env:RUNNER_TEMP\obs-deps") { Remove-Item -Recurse -Force "$env:RUNNER_TEMP\obs-deps" }
+          Copy-Item -Recurse "$srcDir\.deps\obs-deps-2025-07-11-x64" "$env:RUNNER_TEMP\obs-deps"
+          Remove-Item -Recurse -Force $obsSrc
+      - name: Build CLI, native OBS plugin, and run tests
         shell: pwsh
         run: |
-          cmake -S . -B build -DFFMPEG_ROOT="$env:FFMPEG_ROOT" -DBUILD_OBS_PLUGIN=OFF -DBUILD_TESTS=ON
+          $obsSdk = "$env:RUNNER_TEMP\obs-sdk"
+          $obsDeps = "$env:RUNNER_TEMP\obs-deps"
+          cmake -S . -B build -A x64 `
+            -DFFMPEG_ROOT="$obsDeps" `
+            -DCMAKE_PREFIX_PATH="$obsSdk;$obsDeps" `
+            -DBUILD_CLI=ON `
+            -DBUILD_OBS_PLUGIN=ON `
+            -DBUILD_TESTS=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config Release --parallel
-          Copy-Item "$env:FFMPEG_ROOT\bin\*.dll" build\Release\
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Copy-Item "$obsDeps\bin\*.dll" build\Release\
+          $env:PATH = "$obsSdk\bin\64bit;$obsSdk\bin;$obsDeps\bin;$env:PATH"
           ctest --test-dir build -C Release --output-on-failure
-      - name: Package release archive
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Package portable zip and Inno Setup GUI installer
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path stage\bin, stage\models | Out-Null
+          $ver = if ($env:GITHUB_REF_NAME -match '^v([0-9].*)$') { $Matches[1] } else { "0.2.0" }
+          New-Item -ItemType Directory -Force -Path stage\bin, stage\obs-plugin, stage\models | Out-Null
           Copy-Item build\Release\zeroshader.exe stage\bin\
-          Copy-Item "$env:FFMPEG_ROOT\bin\*.dll" stage\bin\
+          Copy-Item "$env:RUNNER_TEMP\obs-deps\bin\*.dll" stage\bin\
+          Copy-Item build\obs-plugin\Release\obs-zeroshader.dll stage\obs-plugin\
           Copy-Item models\*.h264 stage\models\
           Compress-Archive -Path stage\* -DestinationPath zeroshader-windows-x86_64.zip -Force
+
+          New-Item -ItemType Directory -Force -Path stage-plugin\bin\64bit, stage-plugin\data\models | Out-Null
+          Copy-Item build\obs-plugin\Release\obs-zeroshader.dll stage-plugin\bin\64bit\
+          Copy-Item models\*.h264 stage-plugin\data\models\
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if (-not $iscc) {
+            choco install innosetup -y
+            $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          & $iscc /DMyAppVersion="$ver" /DPluginStageDir="$PWD\stage-plugin" /DOutputDirPath="$PWD" obs-plugin\windows\installer.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with:
           name: zeroshader-windows-x86_64
-          path: zeroshader-windows-x86_64.zip
+          path: |
+            zeroshader-windows-x86_64.zip
+            obs-zeroshader-windows-x64-installer.exe
 
   publish:
     if: startsWith(github.ref, 'refs/tags/v')

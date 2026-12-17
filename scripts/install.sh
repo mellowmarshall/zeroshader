@@ -4,8 +4,8 @@ set -euo pipefail
 # ZeroShader 1-line installer for Linux & macOS.
 # Installs:
 #   1. `zeroshader` CLI + bundled 102 KB .h264 neural models -> ~/.local/bin & ~/.local/share/zeroshader/models
-#   2. `obs-zeroshader` native OBS Studio filter plugin (when present in release archive) -> user OBS plugins dir
-#   3. `zeroshader-mcp` MCP server -> ~/.local/bin/zeroshader-mcp (or via uv/pip)
+#   2. `obs-zeroshader` native OBS Studio filter plugin -> user OBS plugins dir (and Flatpak OBS on Linux)
+#   3. `zeroshader-mcp` MCP server -> ~/.local/bin/zeroshader-mcp (via uv/pip)
 
 REPO="${ZEROSHADER_REPO:-mellowmarshall/zeroshader}"
 PREFIX="${ZEROSHADER_PREFIX:-$HOME/.local}"
@@ -37,19 +37,25 @@ if curl -fsSL "$URL" -o "${TMPDIR}/${ASSET}" 2>/dev/null; then
   install -m 755 "${TMPDIR}/bin/zeroshader" "${PREFIX}/bin/zeroshader"
   cp "${TMPDIR}/models/"*.h264 "${PREFIX}/share/zeroshader/models/"
 
-  if [ -f "${TMPDIR}/obs-plugin/obs-zeroshader.so" ]; then
-    if [ "$OS_TAG" = "linux" ]; then
-      OBS_DIR="${HOME}/.config/obs-studio/plugins/obs-zeroshader"
-      mkdir -p "${OBS_DIR}/bin/64bit" "${OBS_DIR}/data/models"
-      install -m 755 "${TMPDIR}/obs-plugin/obs-zeroshader.so" "${OBS_DIR}/bin/64bit/obs-zeroshader.so"
-      cp "${TMPDIR}/models/"*.h264 "${OBS_DIR}/data/models/"
-    else
-      OBS_DIR="${HOME}/Library/Application Support/obs-studio/plugins/obs-zeroshader"
-      mkdir -p "${OBS_DIR}/bin" "${OBS_DIR}/data/models"
-      install -m 755 "${TMPDIR}/obs-plugin/obs-zeroshader.so" "${OBS_DIR}/bin/obs-zeroshader.so"
-      cp "${TMPDIR}/models/"*.h264 "${OBS_DIR}/data/models/"
+  if [ "$OS_TAG" = "linux" ] && [ -f "${TMPDIR}/obs-plugin/obs-zeroshader.so" ]; then
+    install_linux_obs() {
+      local target_dir="$1"
+      mkdir -p "${target_dir}/bin/64bit" "${target_dir}/data/models"
+      install -m 755 "${TMPDIR}/obs-plugin/obs-zeroshader.so" "${target_dir}/bin/64bit/obs-zeroshader.so"
+      cp "${TMPDIR}/models/"*.h264 "${target_dir}/data/models/"
+      echo "[zeroshader] Installed OBS Studio plugin -> ${target_dir}"
+    }
+    install_linux_obs "${HOME}/.config/obs-studio/plugins/obs-zeroshader"
+    if [ -d "${HOME}/.var/app/com.obsproject.Studio/config/obs-studio" ]; then
+      install_linux_obs "${HOME}/.var/app/com.obsproject.Studio/config/obs-studio/plugins/obs-zeroshader"
     fi
-    echo "[zeroshader] Installed OBS Studio plugin -> ${OBS_DIR}"
+  elif [ "$OS_TAG" = "macos" ] && [ -d "${TMPDIR}/obs-plugin/obs-zeroshader.plugin" ]; then
+    OBS_PLUGINS_DIR="${HOME}/Library/Application Support/obs-studio/plugins"
+    mkdir -p "${OBS_PLUGINS_DIR}"
+    rm -rf "${OBS_PLUGINS_DIR}/obs-zeroshader.plugin"
+    cp -R "${TMPDIR}/obs-plugin/obs-zeroshader.plugin" "${OBS_PLUGINS_DIR}/obs-zeroshader.plugin"
+    xattr -dr com.apple.quarantine "${OBS_PLUGINS_DIR}/obs-zeroshader.plugin" 2>/dev/null || true
+    echo "[zeroshader] Installed OBS Studio plugin -> ${OBS_PLUGINS_DIR}/obs-zeroshader.plugin"
   fi
 else
   echo "[zeroshader] Prebuilt release asset not found; building from source..."

@@ -59,9 +59,13 @@ struct Config {
     bool show_help = false;
 };
 
+#ifndef ZEROSHADER_VERSION
+#define ZEROSHADER_VERSION "0.2.0"
+#endif
+
 static void print_usage() {
     std::printf(
-        "ZeroShader v0.1.0 — Live CV on H.264 Decoder Silicon (0%% GPU shaders)\n"
+        "ZeroShader v%s — Live CV on H.264 Decoder Silicon (0%% GPU shaders)\n"
         "Usage: zeroshader --input <video|camera|rtsp> [options]\n\n"
         "Options:\n"
         "  --input <path>        Video file, RTSP URL, or camera device (e.g. /dev/video0)\n"
@@ -82,7 +86,8 @@ static void print_usage() {
         "  --max-frames <N>      Stop after N frames (0 = until EOF/SIGINT)\n"
         "  --start-frame <N>     Skip first N frames\n"
         "  --verify-bitexact     Verify HW decoder matches CPU FFmpeg bit-for-bit on frame 0\n"
-        "  --version             Print version and exit\n");
+        "  --version             Print version and exit\n",
+        ZEROSHADER_VERSION);
 }
 
 static Config parse_args(int argc, char** argv) {
@@ -132,7 +137,7 @@ int main(int argc, char** argv) {
 
         Config cfg = parse_args(argc, argv);
         if (cfg.show_version) {
-            std::printf("zeroshader 0.1.0\n");
+            std::printf("zeroshader %s\n", ZEROSHADER_VERSION);
             return 0;
         }
         if (cfg.show_help || cfg.input_video.empty()) {
