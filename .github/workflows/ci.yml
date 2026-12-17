@@ -33,7 +33,7 @@ jobs:
           python3 tests/test_mcp_and_bridge.py
 
   macos:
-    runs-on: macos-14
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - name: Install FFmpeg via Homebrew
