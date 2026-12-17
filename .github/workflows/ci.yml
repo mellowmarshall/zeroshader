@@ -132,14 +132,14 @@ jobs:
           Expand-Archive -Path "$obsSrc\obs.zip" -DestinationPath $obsSrc -Force
           $srcDir = "$obsSrc\obs-studio-31.1.1"
           cmake -S $srcDir -B "$srcDir\build_x64" -A x64 `
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 `
-            -DOBS_CMAKE_VERSION=3.0.0 `
-            -DOBS_VERSION_OVERRIDE=31.1.1 `
-            -DENABLE_PLUGINS=OFF `
-            -DENABLE_FRONTEND=OFF `
-            -DENABLE_UI=OFF `
-            -DENABLE_BROWSER=OFF `
-            -DENABLE_SCRIPTING=OFF
+            "-DCMAKE_POLICY_VERSION_MINIMUM=3.5" `
+            "-DOBS_CMAKE_VERSION=3.0.0" `
+            "-DOBS_VERSION_OVERRIDE=31.1.1" `
+            "-DENABLE_PLUGINS=OFF" `
+            "-DENABLE_FRONTEND=OFF" `
+            "-DENABLE_UI=OFF" `
+            "-DENABLE_BROWSER=OFF" `
+            "-DENABLE_SCRIPTING=OFF"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build "$srcDir\build_x64" --target obs-frontend-api --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -154,11 +154,11 @@ jobs:
           $obsSdk = "$env:RUNNER_TEMP\obs-sdk"
           $obsDeps = "$env:RUNNER_TEMP\obs-deps"
           cmake -S . -B build -A x64 `
-            -DFFMPEG_ROOT="$obsDeps" `
-            -DCMAKE_PREFIX_PATH="$obsSdk;$obsDeps" `
-            -DBUILD_CLI=ON `
-            -DBUILD_OBS_PLUGIN=ON `
-            -DBUILD_TESTS=ON
+            "-DFFMPEG_ROOT=$obsDeps" `
+            "-DCMAKE_PREFIX_PATH=$obsSdk;$obsDeps" `
+            "-DBUILD_CLI=ON" `
+            "-DBUILD_OBS_PLUGIN=ON" `
+            "-DBUILD_TESTS=ON"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -184,7 +184,7 @@ jobs:
             choco install innosetup -y
             $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
           }
-          & $iscc /DMyAppVersion=0.2.0 /DPluginStageDir="$PWD\stage-plugin" /DOutputDirPath="$PWD" obs-plugin\windows\installer.iss
+          & $iscc "/DMyAppVersion=0.2.0" "/DPluginStageDir=$PWD\stage-plugin" "/DOutputDirPath=$PWD" obs-plugin\windows\installer.iss
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           Get-Item obs-zeroshader-windows-x64-installer.exe | Select-Object Name, Length
       - name: Run MCP stdio integration test
