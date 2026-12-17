@@ -57,6 +57,7 @@ target_compile_definitions(zeroshader_core INTERFACE ZEROSHADER_VERSION="${PROJE
 
 if(MSVC)
     target_compile_options(zeroshader_core INTERFACE /W3)
+    target_compile_definitions(zeroshader_core INTERFACE _DISABLE_CONSTEXPR_MUTEX_CONSTRUCTOR)
 else()
     target_compile_options(zeroshader_core INTERFACE -Wall -Wextra)
 endif()

@@ -164,7 +164,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item "$obsDeps\bin\*.dll" build\Release\
+          pwsh -File scripts\collect_win_dlls.ps1 -BinaryPath build\Release\zeroshader.exe -SearchDir "$obsDeps\bin" -DestDir build\Release
       - name: Run C++ bit-exact and OBS plugin LoadLibrary tests
         shell: pwsh
         run: |

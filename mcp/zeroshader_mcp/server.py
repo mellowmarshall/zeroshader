@@ -170,13 +170,15 @@ def tool_get_environment_status(_args: dict[str, Any]) -> dict[str, Any]:
             Path.home() / ".config" / "obs-studio" / "plugins" / "obs-zeroshader",
             Path.home() / ".var" / "app" / "com.obsproject.Studio" / "config" / "obs-studio" / "plugins" / "obs-zeroshader",
             Path("/usr/lib/x86_64-linux-gnu/obs-plugins/obs-zeroshader.so"),
+            Path("/usr/lib/aarch64-linux-gnu/obs-plugins/obs-zeroshader.so"),
+            Path("/usr/lib64/obs-plugins/obs-zeroshader.so"),
             Path("/usr/lib/obs-plugins/obs-zeroshader.so"),
         ],
         "Darwin": [
             Path.home() / "Library" / "Application Support" / "obs-studio" / "plugins" / "obs-zeroshader.plugin",
         ],
         "Windows": [
-            Path(os.environ.get("PROGRAMDATA", r"C:\ProgramData")) / "obs-studio" / "plugins" / "obs-zeroshader",
+            Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData") / "obs-studio" / "plugins" / "obs-zeroshader",
         ],
     }
     candidates = obs_candidates.get(sys_name, [])

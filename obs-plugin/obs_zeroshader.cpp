@@ -8,6 +8,7 @@
 
 #include <obs-module.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
@@ -55,6 +56,15 @@ AVPixelFormat obs_to_av_pixfmt(enum video_format fmt) {
     }
 }
 
+void flip_rgb24_vertical(uint8_t* buf, int w, int h) {
+    const size_t stride = static_cast<size_t>(w) * 3;
+    for (int y = 0; y < h / 2; ++y) {
+        uint8_t* top = buf + static_cast<size_t>(y) * stride;
+        uint8_t* bot = buf + static_cast<size_t>(h - 1 - y) * stride;
+        std::swap_ranges(top, top + stride, bot);
+    }
+}
+
 std::string default_state_path() {
     std::error_code ec;
     auto tmp = std::filesystem::temp_directory_path(ec);
@@ -85,6 +95,8 @@ struct ZeroShaderFilter {
     zeroshader::H264Model face_model;
     zeroshader::H264Model motion_model;
     bool models_loaded = false;
+    bool models_failed = false;
+    bool decoder_failed = false;
 
     SwsContext* sws_full = nullptr;
     SwsContext* sws_96 = nullptr;
@@ -95,13 +107,11 @@ struct ZeroShaderFilter {
     AVPixelFormat cached_fmt = AV_PIX_FMT_NONE;
 
     std::vector<uint8_t> rgb_full, rgb_fx;
-    std::vector<uint8_t> rgba_out;
     std::vector<uint8_t> cur96, prv96, gray96, cur48, prv48;
     std::vector<uint8_t> y_can, u_can, v_can;
     bool have_prev = false;
     int frame_num = 0;
     zeroshader::AutoFramer autoframer;
-    struct obs_source_frame out_frame{};
 
     void free_sws() {
         if (sws_full) { sws_freeContext(sws_full); sws_full = nullptr; }
@@ -112,6 +122,7 @@ struct ZeroShaderFilter {
 
     bool ensure_models() {
         if (models_loaded) return true;
+        if (models_failed) return false;
         try {
             std::string fstr = find_plugin_model("models/partface_v4.h264", "partface_v4.h264");
             std::string mstr = find_plugin_model("models/triplane_v3.h264", "triplane_v3.h264");
@@ -128,6 +139,7 @@ struct ZeroShaderFilter {
             models_loaded = true;
             blog(LOG_INFO, "[zeroshader] loaded 102 KB neural bitstreams (%s, %s)", fstr.c_str(), mstr.c_str());
         } catch (const std::exception& e) {
+            models_failed = true;
             blog(LOG_ERROR, "[zeroshader] model load failed: %s", e.what());
         }
         return models_loaded;
@@ -135,34 +147,35 @@ struct ZeroShaderFilter {
 
     bool ensure_decoder() {
         if (dec) return true;
+        if (decoder_failed) return false;
         try {
             dec = std::make_unique<zeroshader::PersistentDecoder>(backend_req);
             blog(LOG_INFO, "[zeroshader] initialized persistent H.264 decoder backend=%s", dec->active_backend().c_str());
         } catch (const std::exception& e) {
+            decoder_failed = true;
             blog(LOG_ERROR, "[zeroshader] decoder init failed: %s", e.what());
         }
         return dec != nullptr;
     }
 
     bool ensure_scalers(int w, int h, AVPixelFormat fmt) {
-        if (w == cached_w && h == cached_h && fmt == cached_fmt && sws_full && sws_96 && sws_48 && sws_out) {
+        if (w == cached_w && h == cached_h && fmt == cached_fmt && sws_96 && sws_48) {
             return true;
         }
         free_sws();
-        sws_full = sws_getContext(w, h, fmt, w, h, AV_PIX_FMT_RGB24, SWS_BILINEAR, nullptr, nullptr, nullptr);
         sws_96 = sws_getContext(w, h, fmt, 96, 96, AV_PIX_FMT_RGB24, SWS_AREA, nullptr, nullptr, nullptr);
         sws_48 = sws_getContext(w, h, fmt, 48, 48, AV_PIX_FMT_RGB24, SWS_AREA, nullptr, nullptr, nullptr);
-        sws_out = sws_getContext(w, h, AV_PIX_FMT_RGB24, w, h, AV_PIX_FMT_RGBA, SWS_POINT, nullptr, nullptr, nullptr);
-        if (!sws_full || !sws_96 || !sws_48 || !sws_out) {
+        if (!sws_96 || !sws_48) {
             free_sws();
             cached_w = 0;
             cached_h = 0;
             cached_fmt = AV_PIX_FMT_NONE;
             return false;
         }
+        sws_full = sws_getContext(w, h, fmt, w, h, AV_PIX_FMT_RGB24, SWS_BILINEAR, nullptr, nullptr, nullptr);
+        sws_out = sws_getContext(w, h, AV_PIX_FMT_RGB24, w, h, fmt, SWS_BILINEAR, nullptr, nullptr, nullptr);
         rgb_full.resize(static_cast<size_t>(w) * h * 3);
         rgb_fx.resize(static_cast<size_t>(w) * h * 3);
-        rgba_out.resize(static_cast<size_t>(w) * h * 4);
         cached_w = w;
         cached_h = h;
         cached_fmt = fmt;
@@ -210,29 +223,47 @@ obs_properties_t* filter_properties(void*) {
 }
 
 void filter_update(void* data, obs_data_t* s) {
-    auto* f = static_cast<ZeroShaderFilter*>(data);
-    std::lock_guard<std::mutex> lock(f->mtx);
-    f->mode = obs_data_get_string(s, kPropMode);
-    f->effect = obs_data_get_string(s, kPropEffect);
-    std::string new_be = obs_data_get_string(s, kPropBackend);
-    if (new_be != f->backend_req) {
-        f->backend_req = new_be;
-        f->dec.reset();
+    if (!data || !s) return;
+    try {
+        auto* f = static_cast<ZeroShaderFilter*>(data);
+        std::lock_guard<std::mutex> lock(f->mtx);
+        f->mode = obs_data_get_string(s, kPropMode);
+        f->effect = obs_data_get_string(s, kPropEffect);
+        std::string new_be = obs_data_get_string(s, kPropBackend);
+        if (new_be != f->backend_req || f->decoder_failed) {
+            f->backend_req = new_be;
+            f->dec.reset();
+            f->decoder_failed = false;
+        }
+        f->models_failed = false;
+        f->peak_thresh = static_cast<int>(obs_data_get_int(s, kPropThresh));
+        f->emit_state = obs_data_get_bool(s, kPropEmitState);
+        f->state_path = obs_data_get_string(s, kPropStatePath);
+    } catch (const std::exception& e) {
+        blog(LOG_ERROR, "[zeroshader] filter_update error: %s", e.what());
+    } catch (...) {
+        blog(LOG_ERROR, "[zeroshader] filter_update unknown error");
     }
-    f->peak_thresh = static_cast<int>(obs_data_get_int(s, kPropThresh));
-    f->emit_state = obs_data_get_bool(s, kPropEmitState);
-    f->state_path = obs_data_get_string(s, kPropStatePath);
 }
 
 void* filter_create(obs_data_t* settings, obs_source_t* context) {
-    auto* f = new ZeroShaderFilter();
-    f->context = context;
-    filter_update(f, settings);
-    return f;
+    try {
+        auto* f = new ZeroShaderFilter();
+        f->context = context;
+        filter_update(f, settings);
+        return f;
+    } catch (const std::exception& e) {
+        blog(LOG_ERROR, "[zeroshader] filter_create failed: %s", e.what());
+        return nullptr;
+    } catch (...) {
+        blog(LOG_ERROR, "[zeroshader] filter_create unknown error");
+        return nullptr;
+    }
 }
 
 void filter_destroy(void* data) {
     auto* f = static_cast<ZeroShaderFilter*>(data);
+    if (!f) return;
     {
         std::lock_guard<std::mutex> lock(f->mtx);
         f->free_sws();
@@ -242,35 +273,39 @@ void filter_destroy(void* data) {
 }
 
 struct obs_source_frame* filter_video(void* data, struct obs_source_frame* frame) {
-    if (!frame || frame->width == 0 || frame->height == 0) return frame;
-    auto* f = static_cast<ZeroShaderFilter*>(data);
-    std::lock_guard<std::mutex> lock(f->mtx);
-
-    AVPixelFormat avfmt = obs_to_av_pixfmt(frame->format);
-    if (avfmt == AV_PIX_FMT_NONE || !f->ensure_models() || !f->ensure_decoder()) return frame;
-
-    const int vw = static_cast<int>(frame->width);
-    const int vh = static_cast<int>(frame->height);
-    if (!f->ensure_scalers(vw, vh, avfmt)) return frame;
-
-    const uint8_t* src_data[4] = {frame->data[0], frame->data[1], frame->data[2], frame->data[3]};
-    int src_linesize[4] = {
-        static_cast<int>(frame->linesize[0]), static_cast<int>(frame->linesize[1]),
-        static_cast<int>(frame->linesize[2]), static_cast<int>(frame->linesize[3]),
-    };
-
-    uint8_t* dst_96[1] = {f->cur96.data()}; int ls_96[1] = {96 * 3};
-    uint8_t* dst_48[1] = {f->cur48.data()}; int ls_48[1] = {48 * 3};
-    sws_scale(f->sws_96, src_data, src_linesize, 0, vh, dst_96, ls_96);
-    sws_scale(f->sws_48, src_data, src_linesize, 0, vh, dst_48, ls_48);
-    if (!f->have_prev) { f->prv96 = f->cur96; f->prv48 = f->cur48; f->have_prev = true; }
-
-    const bool run_face = (f->mode == "face" || f->mode == "both");
-    const bool run_motion = (f->mode == "motion" || f->mode == "both");
-    zeroshader::TriPlaneOutput face_out{}, mot_out{};
-    double dec_ms = 0.0;
-
+    if (!data || !frame || frame->width == 0 || frame->height == 0 || !frame->data[0]) return frame;
     try {
+        auto* f = static_cast<ZeroShaderFilter*>(data);
+        std::lock_guard<std::mutex> lock(f->mtx);
+
+        AVPixelFormat avfmt = obs_to_av_pixfmt(frame->format);
+        if (avfmt == AV_PIX_FMT_NONE || !f->ensure_models() || !f->ensure_decoder()) return frame;
+
+        const int vw = static_cast<int>(frame->width);
+        const int vh = static_cast<int>(frame->height);
+        if (!f->ensure_scalers(vw, vh, avfmt)) return frame;
+
+        const uint8_t* src_data[4] = {frame->data[0], frame->data[1], frame->data[2], frame->data[3]};
+        int src_linesize[4] = {
+            static_cast<int>(frame->linesize[0]), static_cast<int>(frame->linesize[1]),
+            static_cast<int>(frame->linesize[2]), static_cast<int>(frame->linesize[3]),
+        };
+
+        uint8_t* dst_96[1] = {f->cur96.data()}; int ls_96[1] = {96 * 3};
+        uint8_t* dst_48[1] = {f->cur48.data()}; int ls_48[1] = {48 * 3};
+        sws_scale(f->sws_96, src_data, src_linesize, 0, vh, dst_96, ls_96);
+        sws_scale(f->sws_48, src_data, src_linesize, 0, vh, dst_48, ls_48);
+        if (frame->flip) {
+            flip_rgb24_vertical(f->cur96.data(), 96, 96);
+            flip_rgb24_vertical(f->cur48.data(), 48, 48);
+        }
+        if (!f->have_prev) { f->prv96 = f->cur96; f->prv48 = f->cur48; f->have_prev = true; }
+
+        const bool run_face = (f->mode == "face" || f->mode == "both");
+        const bool run_motion = (f->mode == "motion" || f->mode == "both");
+        zeroshader::TriPlaneOutput face_out{}, mot_out{};
+        double dec_ms = 0.0;
+
         auto t0 = std::chrono::steady_clock::now();
         if (run_face) {
             zeroshader::rgb96_to_gray3(f->cur96.data(), f->gray96.data());
@@ -286,61 +321,59 @@ struct obs_source_frame* filter_video(void* data, struct obs_source_frame* frame
             f->dec->infer(f->y_can.data(), f->u_can.data(), f->v_can.data(), f->motion_model, mot_out);
         }
         dec_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+
+        std::vector<zeroshader::FaceBox> faces;
+        float motion_pct = 0.0f;
+        if (run_face) faces = zeroshader::decode_3part_faces(face_out, f->peak_thresh, 65, 0.25f);
+        if (run_motion) motion_pct = zeroshader::compute_motion_pct(mot_out, 60);
+
+        f->prv96 = f->cur96;
+        f->prv48 = f->cur48;
+        ++f->frame_num;
+
+        if (f->emit_state && !f->state_path.empty()) {
+            std::string line = zeroshader::format_telemetry_json(
+                f->frame_num, vw, vh, dec_ms, motion_pct, f->dec->active_backend(), faces);
+            zeroshader::write_state_file_atomic(f->state_path, line);
+        }
+
+        if (f->effect == "none" || !f->sws_full || !f->sws_out) return frame;
+
+        uint8_t* dst_full[1] = {f->rgb_full.data()}; int ls_full[1] = {vw * 3};
+        sws_scale(f->sws_full, src_data, src_linesize, 0, vh, dst_full, ls_full);
+        if (frame->flip) flip_rgb24_vertical(f->rgb_full.data(), vw, vh);
+
+        uint8_t* rendered = f->rgb_full.data();
+        if (f->effect == "boxes") {
+            if (run_motion) zeroshader::apply_motion_tint_rgb24(f->rgb_full.data(), vw, vh, mot_out, 60);
+            for (const auto& box : faces) {
+                zeroshader::draw_rect_rgb24(f->rgb_full.data(), vw, vh,
+                    static_cast<int>(box.x * vw), static_cast<int>(box.y * vh),
+                    static_cast<int>((box.x + box.w) * vw), static_cast<int>((box.y + box.h) * vh),
+                    40, 255, 80, 3);
+            }
+        } else if (f->effect == "blur") {
+            zeroshader::apply_face_blur_rgb24(f->rgb_full.data(), vw, vh, faces, 14);
+        } else if (f->effect == "autoframe") {
+            f->autoframer.update_and_render(f->rgb_full.data(), f->rgb_fx.data(), vw, vh, faces);
+            rendered = f->rgb_fx.data();
+        }
+
+        if (frame->flip) flip_rgb24_vertical(rendered, vw, vh);
+
+        // Write rendered pixels back into libobs's cached frame in place so async_cache
+        // ownership, refcounting, and graphics-thread synchronization remain intact.
+        const uint8_t* src_rgb[1] = {rendered}; int src_rgb_ls[1] = {vw * 3};
+        uint8_t* dst_planes[4] = {frame->data[0], frame->data[1], frame->data[2], frame->data[3]};
+        sws_scale(f->sws_out, src_rgb, src_rgb_ls, 0, vh, dst_planes, src_linesize);
+        return frame;
     } catch (const std::exception& e) {
-        blog(LOG_WARNING, "[zeroshader] infer error: %s", e.what());
+        blog(LOG_WARNING, "[zeroshader] filter_video error: %s", e.what());
+        return frame;
+    } catch (...) {
+        blog(LOG_WARNING, "[zeroshader] filter_video unknown error");
         return frame;
     }
-
-    std::vector<zeroshader::FaceBox> faces;
-    float motion_pct = 0.0f;
-    if (run_face) faces = zeroshader::decode_3part_faces(face_out, f->peak_thresh, 65, 0.25f);
-    if (run_motion) motion_pct = zeroshader::compute_motion_pct(mot_out, 60);
-
-    f->prv96 = f->cur96;
-    f->prv48 = f->cur48;
-    ++f->frame_num;
-
-    if (f->emit_state && !f->state_path.empty()) {
-        std::string line = zeroshader::format_telemetry_json(
-            f->frame_num, vw, vh, dec_ms, motion_pct, f->dec->active_backend(), faces);
-        zeroshader::write_state_file_atomic(f->state_path, line);
-    }
-
-    if (f->effect == "none") return frame;
-
-    uint8_t* dst_full[1] = {f->rgb_full.data()}; int ls_full[1] = {vw * 3};
-    sws_scale(f->sws_full, src_data, src_linesize, 0, vh, dst_full, ls_full);
-
-    const uint8_t* rendered = f->rgb_full.data();
-    if (f->effect == "boxes") {
-        if (run_motion) zeroshader::apply_motion_tint_rgb24(f->rgb_full.data(), vw, vh, mot_out, 60);
-        for (const auto& box : faces) {
-            zeroshader::draw_rect_rgb24(f->rgb_full.data(), vw, vh,
-                static_cast<int>(box.x * vw), static_cast<int>(box.y * vh),
-                static_cast<int>((box.x + box.w) * vw), static_cast<int>((box.y + box.h) * vh),
-                40, 255, 80, 3);
-        }
-    } else if (f->effect == "blur") {
-        zeroshader::apply_face_blur_rgb24(f->rgb_full.data(), vw, vh, faces, 14);
-    } else if (f->effect == "autoframe") {
-        f->autoframer.update_and_render(f->rgb_full.data(), f->rgb_fx.data(), vw, vh, faces);
-        rendered = f->rgb_fx.data();
-    }
-
-    const uint8_t* src_rgb[1] = {rendered}; int src_rgb_ls[1] = {vw * 3};
-    uint8_t* dst_rgba[1] = {f->rgba_out.data()}; int dst_rgba_ls[1] = {vw * 4};
-    sws_scale(f->sws_out, src_rgb, src_rgb_ls, 0, vh, dst_rgba, dst_rgba_ls);
-
-    std::memset(&f->out_frame, 0, sizeof(f->out_frame));
-    f->out_frame.data[0] = f->rgba_out.data();
-    f->out_frame.linesize[0] = static_cast<uint32_t>(vw * 4);
-    f->out_frame.width = frame->width;
-    f->out_frame.height = frame->height;
-    f->out_frame.timestamp = frame->timestamp;
-    f->out_frame.format = VIDEO_FORMAT_RGBA;
-    f->out_frame.full_range = true;
-    f->out_frame.flip = frame->flip;
-    return &f->out_frame;
 }
 
 }  // namespace

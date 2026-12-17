@@ -178,7 +178,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Copy-Item "$obsDeps\bin\*.dll" build\Release\
+          pwsh -File scripts\collect_win_dlls.ps1 -BinaryPath build\Release\zeroshader.exe -SearchDir "$obsDeps\bin" -DestDir build\Release
           $env:PATH = "$obsSdk\bin\64bit;$obsSdk\bin;$obsDeps\bin;$env:PATH"
           ctest --test-dir build -C Release --output-on-failure
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -188,7 +188,7 @@ jobs:
           $ver = if ($env:GITHUB_REF_NAME -match '^v([0-9].*)$') { $Matches[1] } else { "0.2.0" }
           New-Item -ItemType Directory -Force -Path stage\bin, stage\obs-plugin, stage\models | Out-Null
           Copy-Item build\Release\zeroshader.exe stage\bin\
-          Copy-Item "$env:RUNNER_TEMP\obs-deps\bin\*.dll" stage\bin\
+          pwsh -File scripts\collect_win_dlls.ps1 -BinaryPath build\Release\zeroshader.exe -SearchDir "$env:RUNNER_TEMP\obs-deps\bin" -DestDir stage\bin
           Copy-Item build\obs-plugin\Release\obs-zeroshader.dll stage\obs-plugin\
           Copy-Item models\*.h264 stage\models\
           Compress-Archive -Path stage\* -DestinationPath zeroshader-windows-x86_64.zip -Force

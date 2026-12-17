@@ -34,6 +34,28 @@ install -m 644 "${MODELS_DIR}/triplane_v3.h264" "${PKG_DIR}/usr/share/obs/obs-pl
 
 INSTALLED_KB="$(du -sk "${PKG_DIR}/usr" | awk '{print $1}')"
 
+DEPENDS="obs-studio | libobs0 | libobs0t64"
+if command -v dpkg-shlibdeps >/dev/null 2>&1; then
+  mkdir -p "${WORK_DIR}/shlib/debian"
+  cat > "${WORK_DIR}/shlib/debian/control" <<CTRL
+Source: obs-zeroshader
+
+Package: obs-zeroshader
+Architecture: ${ARCH}
+CTRL
+  SHLIB_DEPS="$(cd "${WORK_DIR}/shlib" && dpkg-shlibdeps -O "${PKG_DIR}/usr/lib/${MULTIARCH}/obs-plugins/obs-zeroshader.so" 2>/dev/null | sed -n 's/^shlibs:Depends=//p' || true)"
+  if [ -n "${SHLIB_DEPS}" ]; then
+    # Allow official OBS PPA (which bundles libobs inside obs-studio) alongside distro libobs packages.
+    DEPENDS="$(python3 - "${SHLIB_DEPS}" <<'PY'
+import re, sys
+deps = sys.argv[1]
+deps = re.sub(r'\b(libobs0(?:t64)?(?:\s*\([^)]*\))?)', r'\1 | obs-studio', deps)
+print(deps)
+PY
+)"
+  fi
+fi
+
 cat > "${PKG_DIR}/DEBIAN/control" <<EOF
 Package: obs-zeroshader
 Version: ${VERSION}
@@ -41,7 +63,7 @@ Section: video
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
-Depends: obs-studio | libobs0 | libobs0t64
+Depends: ${DEPENDS}
 Maintainer: ZeroShader <https://github.com/mellowmarshall/zeroshader>
 Homepage: https://github.com/mellowmarshall/zeroshader
 Description: ZeroShader H.264 CV filter plugin for OBS Studio

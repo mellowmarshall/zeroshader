@@ -13,6 +13,7 @@ $Url = "https://github.com/$Repo/releases/latest/download/$Asset"
 
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("zeroshader_" + [System.Guid]::NewGuid().ToString("N"))
 New-Item -ItemType Directory -Force -Path $TmpDir, $BinDir, $ModelsDir | Out-Null
+$ObsInstalled = $false
 
 try {
     Write-Host "[zeroshader] Downloading $Url ..."
@@ -31,6 +32,7 @@ try {
             New-Item -ItemType Directory -Force -Path $ObsBin, $ObsData | Out-Null
             Copy-Item -Path $ObsDll -Destination $ObsBin -Force
             Copy-Item -Path (Join-Path $TmpDir "models\*.h264") -Destination $ObsData -Force
+            $ObsInstalled = $true
             Write-Host "[zeroshader] Installed OBS Studio plugin -> $ObsPluginRoot"
         } catch {
             Write-Warning "[zeroshader] Could not write to $ObsPluginRoot ($($_.Exception.Message)). Re-run PowerShell as Administrator or use obs-zeroshader-windows-x64-installer.exe from GitHub Releases."
@@ -49,7 +51,11 @@ try {
         python -m pip install --user --upgrade "git+https://github.com/$Repo.git#subdirectory=mcp"
     }
 
-    Write-Host "`n[zeroshader] Installed! Restart OBS Studio -> Source Filters -> + -> ZeroShader H.264 CV."
+    if ($ObsInstalled) {
+        Write-Host "`n[zeroshader] Installed! Restart OBS Studio -> Source Filters -> + -> ZeroShader H.264 CV."
+    } else {
+        Write-Host "`n[zeroshader] CLI installed! To install the OBS Studio plugin, run obs-zeroshader-windows-x64-installer.exe from https://github.com/$Repo/releases/latest."
+    }
 } finally {
     Remove-Item -Recurse -Force $TmpDir -ErrorAction SilentlyContinue
 }

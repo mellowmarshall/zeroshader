@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
-<installer-gui-script minSpecVersion="1.0">
+<installer-gui-script minSpecVersion="2">
     <options
-        rootVolumeOnly="true"
         hostArchitectures="arm64,x86_64"
         customize="never"
         allow-external-scripts="no" />
