@@ -22,7 +22,10 @@ namespace zeroshader {
 class V4L2VirtualCam {
 public:
     V4L2VirtualCam(const std::string& device, int width, int height)
-        : width_(width), height_(height) {
+#if defined(__linux__)
+        : width_(width), height_(height)
+#endif
+    {
 #if defined(__linux__)
         if ((width_ % 2) != 0) throw std::runtime_error("V4L2 YUYV requires even width");
         fd_ = ::open(device.c_str(), O_RDWR);
@@ -48,6 +51,8 @@ public:
         yuyv_.resize(static_cast<size_t>(width_) * static_cast<size_t>(height_) * 2);
 #else
         (void)device;
+        (void)width;
+        (void)height;
         throw std::runtime_error("V4L2 virtual camera output is only supported on Linux (use the OBS plugin on macOS/Windows)");
 #endif
     }
@@ -97,10 +102,10 @@ public:
 private:
 #if defined(__linux__)
     int fd_ = -1;
-#endif
     int width_ = 0;
     int height_ = 0;
     std::vector<uint8_t> yuyv_;
+#endif
 };
 
 }  // namespace zeroshader
